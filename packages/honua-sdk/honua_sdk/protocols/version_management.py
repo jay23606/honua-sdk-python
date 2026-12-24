@@ -244,7 +244,12 @@ class VersionManagementClient(_SyncProtocol):
             yield session
             succeeded = True
         finally:
-            self.stop_editing(version_guid, StopEditingOptions(save_edits=save_edits if succeeded else False))
+            stopped = self.stop_editing(
+                version_guid,
+                StopEditingOptions(save_edits=save_edits if succeeded else False),
+            )
+        if succeeded and save_edits and not stopped.success:
+            raise HonuaVersionManagementError(f"Saving edits to version {version_guid} failed.")
 # gen_sync: end VersionManagementClient
 
 
@@ -380,4 +385,9 @@ class AsyncVersionManagementClient(_AsyncProtocol):
             yield session
             succeeded = True
         finally:
-            await self.stop_editing(version_guid, StopEditingOptions(save_edits=save_edits if succeeded else False))
+            stopped = await self.stop_editing(
+                version_guid,
+                StopEditingOptions(save_edits=save_edits if succeeded else False),
+            )
+        if succeeded and save_edits and not stopped.success:
+            raise HonuaVersionManagementError(f"Saving edits to version {version_guid} failed.")

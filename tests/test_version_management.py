@@ -328,3 +328,46 @@ def test_version_management_validation_and_http_errors() -> None:
         with pytest.raises(HonuaHttpError) as exc_info:
             vm.start_editing(_GUID)
         assert exc_info.value.status_code == 409
+
+
+def test_edit_session_raises_when_save_fails() -> None:
+    calls, base_handler = _make_router()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/stopEditing"):
+            calls.append(("POST", request.url.path, _form_dict(request)))
+            return httpx.Response(200, json={"success": False, "moment": 19})
+        return base_handler(request)
+
+    with HonuaClient("https://example.test", transport=httpx.MockTransport(handler)) as base_client:
+        vm = VersionManagementClient(base_client, "parcels")
+        with pytest.raises(HonuaVersionManagementError):
+            with vm.edit_session(_GUID, save_edits=True):
+                pass
+        assert calls[-1][2]["saveEdits"] == "true"
+
+        with vm.edit_session(_GUID, save_edits=False):
+            pass
+        assert calls[-1][2]["saveEdits"] == "false"
+
+        with pytest.raises(RuntimeError, match="boom"):
+            with vm.edit_session(_GUID, save_edits=True):
+                raise RuntimeError("boom")
+
+    async def scenario() -> None:
+        async with AsyncHonuaClient("https://example.test", transport=httpx.MockTransport(handler)) as base_client:
+            avm = AsyncVersionManagementClient(base_client, "parcels")
+            with pytest.raises(HonuaVersionManagementError):
+                async with avm.edit_session(_GUID, save_edits=True):
+                    pass
+            assert calls[-1][2]["saveEdits"] == "true"
+
+            async with avm.edit_session(_GUID, save_edits=False):
+                pass
+            assert calls[-1][2]["saveEdits"] == "false"
+
+            with pytest.raises(RuntimeError, match="boom"):
+                async with avm.edit_session(_GUID, save_edits=True):
+                    raise RuntimeError("boom")
+
+    asyncio.run(scenario())
