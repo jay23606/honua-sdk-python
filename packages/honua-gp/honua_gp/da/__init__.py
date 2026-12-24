@@ -39,6 +39,7 @@ from honua_gp._errors import (
 from honua_gp._geojson import geometry_centroid_xy
 from honua_gp._layer_reads import DEFAULT_OID_FIELD, LayerReader, attrs_for_feature, oid_from_feature
 from honua_gp._layer_reads import open_layer_source as _client_source
+from honua_gp._numpy_bridge import _resolve_wildcard_fields, _schema_field_types
 from honua_gp._output_artifact import OUTPUT_READ_ONLY_REASON, OutputArtifactSource
 from honua_gp._session import get_session
 
@@ -159,6 +160,20 @@ def _out_fields_for_cursor(
 
 def _return_geometry_for_cursor(fields: Sequence[str]) -> bool:
     return any(field.upper() in _SHAPE_TOKENS for field in fields)
+
+
+def _expand_wildcard_for_cursor(fields: tuple[str, ...], source: Any) -> tuple[str, ...]:
+    """Expand ``'*'`` to the layer's schema fields, as the NumPy bridges do."""
+
+    if "*" not in fields:
+        return fields
+    schema_names, _ = _schema_field_types(source)
+    if not schema_names:
+        raise HonuaGpConfigurationError(
+            "field_names '*' needs the layer schema to expand, and the source did not provide one; "
+            "name the fields explicitly."
+        )
+    return _resolve_wildcard_fields(fields, schema_names, ())
 
 
 def _unsupported_search_cursor_option(option: str, detail: str) -> None:
@@ -356,6 +371,7 @@ class SearchCursor(_BaseCursor):
     def _open(self) -> None:
         self._reset()
         self._layer = LayerReader(*_client_source(self.in_table))
+        self.fields = _expand_wildcard_for_cursor(self.fields, self._layer.source)
         self._oid_field = self._layer.oid_field
 
     def _query_kwargs(self) -> dict[str, Any]:
@@ -445,6 +461,7 @@ class UpdateCursor(_BaseCursor):
         self._source = self._layer.source
         if isinstance(self._source, OutputArtifactSource):
             raise self._source.refusal(self.qualified_name, OUTPUT_READ_ONLY_REASON)
+        self.fields = _expand_wildcard_for_cursor(self.fields, self._source)
         self._oid_field = self._layer.oid_field
         self._reset()
         self._updated = 0
@@ -572,6 +589,12 @@ class InsertCursor(_BaseCursor):
         self._oid_field: str = DEFAULT_OID_FIELD
 
     def _open(self) -> None:
+        # A write has no layer schema to expand '*' against, and writing a
+        # literal '*' attribute would corrupt the insert; refuse it up front.
+        if "*" in self.fields:
+            raise HonuaGpConfigurationError(
+                "da.InsertCursor does not accept field_names '*'; name the layer fields to write explicitly."
+            )
         self._layer = LayerReader(*_client_source(self.in_table))
         self._source = self._layer.source
         if isinstance(self._source, OutputArtifactSource):

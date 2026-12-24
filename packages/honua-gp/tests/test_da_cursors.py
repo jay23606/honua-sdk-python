@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,84 @@ from _promoted_fakes import NamedLayersClient
 @pytest.fixture(autouse=True)
 def _workspace(_reset_session: None) -> None:
     honua_gp.env.workspace = "honua://services/test_service"
+
+
+_WILDCARD_SCHEMA = SimpleNamespace(
+    fields=[
+        {"name": "OBJECTID", "type": "esriFieldTypeOID"},
+        {"name": "STATUS", "type": "esriFieldTypeString"},
+        {"name": "SHAPE", "type": "esriFieldTypeGeometry"},
+    ]
+)
+
+
+class _WildcardSource:
+    def __init__(self, features: list[dict[str, Any]], captured: dict[str, Any]) -> None:
+        self._features = features
+        self._captured = captured
+
+    def schema(self) -> Any:
+        return _WILDCARD_SCHEMA
+
+    def iter_features(self, **kwargs: Any) -> Any:
+        self._captured.update(kwargs)
+        return iter(self._features)
+
+    def apply_edits(self, **kwargs: Any) -> Any:
+        self._captured["edits"] = kwargs
+        return {"updateResults": [{"success": True, "objectId": 1}]}
+
+
+def _wildcard_client(source: Any) -> NamedLayersClient:
+    class _Client(NamedLayersClient):
+        def source(self, descriptor: Any) -> Any:
+            return source
+
+    return _Client()
+
+
+def test_search_cursor_expands_wildcard_to_layer_fields() -> None:
+    captured: dict[str, Any] = {}
+    features = [{"attributes": {"OBJECTID": 1, "STATUS": "OPEN"}}]
+    honua_gp.configure(client=_wildcard_client(_WildcardSource(features, captured)))
+
+    with honua_gp.da.SearchCursor("roads", ["*"]) as cursor:
+        rows = list(cursor)
+
+    assert rows == [(1, "OPEN")]
+    assert captured["fields"] == ("OBJECTID", "STATUS")
+
+
+def test_search_cursor_wildcard_without_schema_raises_configuration_error() -> None:
+    class _SchemaLessSource:
+        def iter_features(self, **_: Any) -> Any:
+            return iter([{"attributes": {"OBJECTID": 1, "STATUS": "OPEN"}}])
+
+    honua_gp.configure(client=_wildcard_client(_SchemaLessSource()))
+
+    with pytest.raises(honua_gp.HonuaGpConfigurationError, match="'\\*'"):
+        with honua_gp.da.SearchCursor("roads", ["*"]) as cursor:
+            list(cursor)
+
+
+def test_update_cursor_expands_wildcard_and_writes_layer_fields() -> None:
+    captured: dict[str, Any] = {}
+    features = [{"attributes": {"OBJECTID": 1, "STATUS": "OPEN"}}]
+    honua_gp.configure(client=_wildcard_client(_WildcardSource(features, captured)))
+
+    with honua_gp.da.UpdateCursor("roads", ["*"]) as cursor:
+        row = next(cursor)
+        assert row == [1, "OPEN"]
+        row[1] = "CLOSED"
+        cursor.updateRow(row)
+
+    assert captured["edits"]["updates"] == [{"attributes": {"OBJECTID": 1, "STATUS": "CLOSED"}}]
+
+
+def test_insert_cursor_rejects_wildcard_field_names(stub_clients: Any) -> None:
+    with pytest.raises(honua_gp.HonuaGpConfigurationError, match="'\\*'"):
+        with honua_gp.da.InsertCursor("roads", ["*"]):
+            pass
 
 
 def test_search_cursor_iterates_rows(stub_clients) -> None:
